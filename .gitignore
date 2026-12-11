@@ -1,0 +1,79 @@
+
+# ==========================================
+# ENVIRONMENT VARIABLES AND SECRETS
+# ==========================================
+
+.env
+.env.*
+!.env.example
+!.env.*.example
+
+**/.env
+**/.env.*
+!**/.env.example
+!**/.env.*.example
+
+# ==========================================
+# PYTHON / DJANGO BACKEND
+# ==========================================
+
+.venv/
+venv/
+env/
+ENV/
+
+__pycache__/
+*.py[cod]
+*$py.class
+
+*.sqlite3
+*.db
+
+staticfiles/
+media/
+logs/
+
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# ==========================================
+# NODE / REACT NATIVE / EXPO FRONTEND
+# ==========================================
+
+node_modules/
+**/node_modules/
+
+.expo/
+dist/
+web-build/
+coverage/
+
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+
+# ==========================================
+# EDITORS AND OPERATING SYSTEM
+# ==========================================
+
+.vscode/
+.idea/
+
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# ==========================================
+# TEMPORARY FILES
+# ==========================================
+
+*.tmp
+*.temp
+*.bak
+*.log
+
+# Local test documents
+/BACKEND/test-verification.pdf
