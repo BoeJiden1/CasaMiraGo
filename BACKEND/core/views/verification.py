@@ -9,14 +9,17 @@ from django.db import transaction
 from rest_framework.views import APIView
 from rest_framework.generics import ListAPIView
 from rest_framework.response import Response
-from rest_framework.permissions import IsAuthenticated, IsAdminUser
+from rest_framework.permissions import IsAuthenticated
 from rest_framework.parsers import MultiPartParser, FormParser
 from rest_framework import status
+
+from core.permissions import IsSuperAdmin
 
 from core.models import (
     ResidentVerificationDocument,
     ResidentProfile,
     HouseholdOwnership,
+    RepresentativeApplication,
 )
 
 from core.serializers.verification import (
@@ -54,16 +57,10 @@ class VerificationDocumentUploadView(APIView):
         if not hasattr(request.user, "resident_profile"):
             return Response(
                 {"error": "Resident profile not found."},
-                status=status.HTTP_403_FORBIDDEN
+                status=status.HTTP_403_FORBIDDEN,
             )
 
         resident = request.user.resident_profile
-
-        if resident.resident_type != "HOMEOWNER":
-            return Response(
-                {"error": "Only homeowners can upload ownership documents."},
-                status=status.HTTP_403_FORBIDDEN
-            )
 
         serializer = VerificationDocumentUploadSerializer(
             data=request.data
@@ -72,21 +69,112 @@ class VerificationDocumentUploadView(APIView):
         if not serializer.is_valid():
             return Response(
                 serializer.errors,
-                status=status.HTTP_400_BAD_REQUEST
+                status=status.HTTP_400_BAD_REQUEST,
             )
 
         data = serializer.validated_data
+        document_subject = data.get("document_subject")
+
+        person = None
+        representative_application = None
+
+        # HOMEOWNER UPLOAD
+
+        if resident.resident_type == "HOMEOWNER":
+
+            person = resident.person
+
+        # REPRESENTATIVE UPLOAD
+
+        elif resident.resident_type == "REPRESENTATIVE":
+
+            if resident.verification_status != "PENDING":
+                return Response(
+                    {
+                        "error": (
+                            "Documents can only be uploaded while "
+                            "your verification is pending."
+                        )
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            if document_subject not in [
+                "REPRESENTATIVE",
+                "HOMEOWNER",
+            ]:
+                return Response(
+                    {
+                        "error": (
+                            "Please specify whether the document "
+                            "belongs to the representative or "
+                            "supports the homeowner's claim."
+                        )
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            if document_subject == "REPRESENTATIVE":
+
+                person = resident.person
+
+            else:
+
+                try:
+                    representative_application = (
+                        resident.representative_application
+                    )
+
+                except RepresentativeApplication.DoesNotExist:
+
+                    return Response(
+                        {
+                            "error": "Representative application not found."
+                        },
+                        status=status.HTTP_404_NOT_FOUND,
+                    )
+
+                if (
+                    representative_application.application_status
+                    != "PENDING"
+                ):
+                    return Response(
+                        {
+                            "error": (
+                                "Your representative application "
+                                "is no longer pending."
+                            )
+                        },
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+
+        else:
+
+            return Response(
+                {
+                    "error": (
+                        "Your resident type is not permitted "
+                        "to upload verification documents."
+                    )
+                },
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        # UPLOAD TO SUPABASE STORAGE
+
         file_path = None
 
         try:
+
             file_path = upload_verification_document(
                 file=data["file"],
                 resident_id=resident.id,
             )
 
             document = ResidentVerificationDocument.objects.create(
-                person=resident.person,
+                person=person,
                 uploaded_by=resident,
+                representative_application=representative_application,
                 document_type=data["document_type"],
                 document_name=data["document_name"],
                 file_path=file_path,
@@ -100,17 +188,21 @@ class VerificationDocumentUploadView(APIView):
                         "id": document.id,
                         "document_type": document.document_type,
                         "document_name": document.document_name,
-                        "file_path": document.file_path,
+                        "document_subject": document_subject,
                         "verification_status": document.verification_status,
-                    }
+                    },
                 },
-                status=status.HTTP_201_CREATED
+                status=status.HTTP_201_CREATED,
             )
 
         except Exception:
-            logger.exception("Verification document upload failed.")
+
+            logger.exception(
+                "Verification document upload failed."
+            )
 
             if file_path:
+
                 try:
                     client = get_supabase_client()
 
@@ -119,13 +211,16 @@ class VerificationDocumentUploadView(APIView):
                     ).remove([file_path])
 
                 except Exception:
+
                     logger.exception(
                         "Failed to clean up uploaded verification document."
                     )
 
             return Response(
-                {"error": "Unable to upload verification document."},
-                status=status.HTTP_500_INTERNAL_SERVER_ERROR
+                {
+                    "error": "Unable to upload verification document."
+                },
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
             )
 
 
@@ -135,7 +230,7 @@ class VerificationDocumentUploadView(APIView):
 
 class VerificationDocumentReviewView(APIView):
 
-    permission_classes = [IsAdminUser]
+    permission_classes = [IsSuperAdmin]
 
     @transaction.atomic
     def patch(self, request, document_id):
@@ -190,9 +285,9 @@ class VerificationDocumentReviewView(APIView):
                     "verification_status": document.verification_status,
                     "admin_remarks": document.admin_remarks,
                     "reviewed_at": document.reviewed_at,
-                }
+                },
             },
-            status=status.HTTP_200_OK
+            status=status.HTTP_200_OK,
         )
 
 
@@ -202,13 +297,18 @@ class VerificationDocumentReviewView(APIView):
 
 class VerificationDocumentAdminListView(ListAPIView):
 
-    permission_classes = [IsAdminUser]
+    permission_classes = [IsSuperAdmin]
 
     serializer_class = VerificationDocumentAdminListSerializer
 
     queryset = (
         ResidentVerificationDocument.objects
-        .select_related("person", "uploaded_by__person")
+        .select_related(
+            "person",
+            "uploaded_by__person",
+            "representative_application",
+            "representative_application__representative__person",
+        )
         .filter(verification_status="PENDING")
         .order_by("-created_at")
     )
@@ -234,7 +334,7 @@ class ResidentVerificationDocumentListView(APIView):
 
         documents = (
             ResidentVerificationDocument.objects
-            .filter(person=resident.person)
+            .filter(uploaded_by=resident)
             .order_by("-created_at")
         )
 
@@ -258,7 +358,7 @@ class ResidentVerificationDocumentListView(APIView):
 
 class VerificationDocumentPreviewView(APIView):
 
-    permission_classes = [IsAdminUser]
+    permission_classes = [IsSuperAdmin]
 
     def get(self, request, document_id):
 
@@ -268,6 +368,7 @@ class VerificationDocumentPreviewView(APIView):
         )
 
         try:
+
             signed_url = generate_verification_document_url(
                 file_path=document.file_path,
                 expires_in=300,
@@ -283,12 +384,13 @@ class VerificationDocumentPreviewView(APIView):
                         "verification_status": document.verification_status,
                         "signed_url": signed_url,
                         "expires_in_seconds": 300,
-                    }
+                    },
                 },
                 status=status.HTTP_200_OK,
             )
 
         except Exception:
+
             logger.exception(
                 "Failed to generate document preview URL. Document ID: %s",
                 document.id,
@@ -306,7 +408,7 @@ class VerificationDocumentPreviewView(APIView):
 
 class ResidentVerificationAdminListView(ListAPIView):
 
-    permission_classes = [IsAdminUser]
+    permission_classes = [IsSuperAdmin]
 
     serializer_class = ResidentVerificationAdminListSerializer
 
@@ -324,7 +426,7 @@ class ResidentVerificationAdminListView(ListAPIView):
 
 class ResidentVerificationReviewView(APIView):
 
-    permission_classes = [IsAdminUser]
+    permission_classes = [IsSuperAdmin]
 
     @transaction.atomic
     def patch(self, request, resident_id):
@@ -376,7 +478,7 @@ class ResidentVerificationReviewView(APIView):
                     "resident_type": resident.resident_type,
                     "verification_status": resident.verification_status,
                     "admin_remarks": resident.admin_remarks,
-                }
+                },
             },
             status=status.HTTP_200_OK,
         )
@@ -388,7 +490,7 @@ class ResidentVerificationReviewView(APIView):
 
 class HouseholdOwnershipAdminListView(ListAPIView):
 
-    permission_classes = [IsAdminUser]
+    permission_classes = [IsSuperAdmin]
 
     serializer_class = HouseholdOwnershipAdminListSerializer
 
@@ -406,17 +508,33 @@ class HouseholdOwnershipAdminListView(ListAPIView):
 
 class HouseholdOwnershipReviewView(APIView):
 
-    permission_classes = [IsAdminUser]
+    permission_classes = [IsSuperAdmin]
 
     @transaction.atomic
     def patch(self, request, ownership_id):
 
-        ownership = get_object_or_404(
-            HouseholdOwnership.objects.select_for_update(),
+        # First retrieve the ownership record to identify its household.
+        initial_ownership = get_object_or_404(
+            HouseholdOwnership.objects.select_related("household"),
             id=ownership_id,
         )
 
-        # Prevent duplicate reviews
+        # Lock the household to prevent concurrent ownership changes.
+        household = get_object_or_404(
+            type(initial_ownership.household).objects.select_for_update(),
+            id=initial_ownership.household_id,
+        )
+
+        # Lock the ownership record after locking its household.
+        ownership = get_object_or_404(
+            HouseholdOwnership.objects.select_for_update().select_related(
+                "person",
+                "household",
+            ),
+            id=ownership_id,
+            household=household,
+        )
+
         if ownership.verification_status != "PENDING":
             return Response(
                 {
@@ -425,7 +543,6 @@ class HouseholdOwnershipReviewView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        # Validate administrator decision
         serializer = HouseholdOwnershipReviewSerializer(
             data=request.data
         )
@@ -436,10 +553,19 @@ class HouseholdOwnershipReviewView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        # Update ownership verification
-        ownership.verification_status = (
-            serializer.validated_data["verification_status"]
-        )
+        new_status = serializer.validated_data["verification_status"]
+
+        # The system permits only one OWNER record per household.
+        # The database constraint also enforces this rule.
+        if ownership.ownership_type != "OWNER":
+            return Response(
+                {
+                    "error": "Only OWNER records can be reviewed through this endpoint."
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        ownership.verification_status = new_status
 
         ownership.admin_remarks = (
             serializer.validated_data.get("admin_remarks", "")
@@ -463,7 +589,7 @@ class HouseholdOwnershipReviewView(APIView):
                     "ownership_type": ownership.ownership_type,
                     "verification_status": ownership.verification_status,
                     "admin_remarks": ownership.admin_remarks,
-                }
+                },
             },
             status=status.HTTP_200_OK,
         )

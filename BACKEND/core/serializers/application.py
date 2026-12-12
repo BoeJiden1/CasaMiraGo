@@ -17,10 +17,27 @@ class AdminApplicationReviewSerializer(serializers.Serializer):
         max_length=2000,
     )
 
+    verified_homeowner_id = serializers.IntegerField(
+        required=False,
+        allow_null=True,
+        min_value=1,
+    )
+
+    verified_household_id = serializers.IntegerField(
+        required=False,
+        allow_null=True,
+        min_value=1,
+    )
+
+    def validate_admin_remarks(self, value):
+        return value.strip()
+
     def validate(self, attrs):
 
+        decision = attrs["verification_status"]
+
         if (
-            attrs["verification_status"] == "REJECTED"
+            decision == "REJECTED"
             and not attrs.get("admin_remarks", "").strip()
         ):
             raise serializers.ValidationError({
@@ -29,7 +46,15 @@ class AdminApplicationReviewSerializer(serializers.Serializer):
                 )
             })
 
-        return attrs
+        if decision == "REJECTED" and (
+            attrs.get("verified_homeowner_id") is not None
+            or attrs.get("verified_household_id") is not None
+        ):
+            raise serializers.ValidationError({
+                "detail": (
+                    "Homeowner and household selections are only "
+                    "allowed when approving an application."
+                )
+            })
 
-    def validate_admin_remarks(self, value):
-        return value.strip()
+        return attrs

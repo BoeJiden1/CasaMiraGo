@@ -16,8 +16,18 @@ from core.models import (
 
 class VerificationDocumentUploadSerializer(serializers.Serializer):
 
+    DOCUMENT_SUBJECT_CHOICES = [
+        ("REPRESENTATIVE", "Representative"),
+        ("HOMEOWNER", "Homeowner"),
+    ]
+
     document_type = serializers.ChoiceField(
         choices=ResidentVerificationDocument.DOCUMENT_TYPES
+    )
+
+    document_subject = serializers.ChoiceField(
+        choices=DOCUMENT_SUBJECT_CHOICES,
+        required=False,
     )
 
     document_name = serializers.CharField(max_length=150)
@@ -53,6 +63,30 @@ class VerificationDocumentUploadSerializer(serializers.Serializer):
 
     def validate_document_name(self, value):
         return value.strip().upper()
+
+    def validate(self, attrs):
+
+        document_subject = attrs.get("document_subject")
+        document_type = attrs["document_type"]
+
+        allowed_homeowner_documents = [
+            "GOVERNMENT_ID",
+            "PROOF_OF_OWNERSHIP",
+            "UTILITY_BILL",
+            "OTHER",
+        ]
+
+        if (
+            document_subject == "HOMEOWNER"
+            and document_type not in allowed_homeowner_documents
+        ):
+            raise serializers.ValidationError({
+                "document_type": (
+                    "This document type is not allowed for homeowner evidence."
+                )
+            })
+
+        return attrs
 
 
 # ==========================================
@@ -100,15 +134,16 @@ class VerificationDocumentAdminListSerializer(
     serializers.ModelSerializer
 ):
 
-    person_name = serializers.CharField(
-        source="person.full_name",
-        read_only=True,
-    )
+    person_name = serializers.SerializerMethodField()
 
     uploaded_by_name = serializers.CharField(
         source="uploaded_by.full_name",
         read_only=True,
     )
+
+    representative_application_id = serializers.SerializerMethodField()
+
+    document_subject = serializers.SerializerMethodField()
 
     class Meta:
 
@@ -118,6 +153,8 @@ class VerificationDocumentAdminListSerializer(
             "id",
             "person_name",
             "uploaded_by_name",
+            "representative_application_id",
+            "document_subject",
             "document_type",
             "document_name",
             "file_path",
@@ -129,6 +166,42 @@ class VerificationDocumentAdminListSerializer(
 
         read_only_fields = fields
 
+    def get_person_name(self, obj):
+
+        if obj.person:
+            return obj.person.full_name
+
+        if obj.representative_application:
+            application = obj.representative_application
+
+            return (
+                application.homeowner_first_name
+                + " "
+                + application.homeowner_last_name
+            )
+
+        return None
+
+    def get_representative_application_id(self, obj):
+
+        if obj.representative_application:
+            return obj.representative_application.id
+
+        return None
+
+    def get_document_subject(self, obj):
+
+        if obj.representative_application_id:
+            return "HOMEOWNER"
+
+        if obj.person:
+            if obj.uploaded_by.resident_type == "REPRESENTATIVE":
+                return "REPRESENTATIVE"
+
+            return "RESIDENT"
+
+        return "UNKNOWN"
+
 
 # ==========================================
 # RESIDENT DOCUMENT STATUS LIST
@@ -138,6 +211,8 @@ class ResidentVerificationDocumentListSerializer(
     serializers.ModelSerializer
 ):
 
+    document_subject = serializers.SerializerMethodField()
+
     class Meta:
 
         model = ResidentVerificationDocument
@@ -146,6 +221,7 @@ class ResidentVerificationDocumentListSerializer(
             "id",
             "document_type",
             "document_name",
+            "document_subject",
             "verification_status",
             "admin_remarks",
             "reviewed_at",
@@ -153,6 +229,19 @@ class ResidentVerificationDocumentListSerializer(
         ]
 
         read_only_fields = fields
+
+    def get_document_subject(self, obj):
+
+        if obj.representative_application_id:
+            return "HOMEOWNER"
+
+        if obj.person:
+            if obj.uploaded_by.resident_type == "REPRESENTATIVE":
+                return "REPRESENTATIVE"
+
+            return "RESIDENT"
+
+        return "UNKNOWN"
 
 
 # ==========================================

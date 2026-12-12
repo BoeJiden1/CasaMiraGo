@@ -30,9 +30,10 @@ class AdminLoginSerializer(serializers.Serializer):
                 "error": "Invalid username or password."
             })
 
-        if not user.is_staff:
+        # Only Superadmin accounts can access this portal.
+        if not user.is_superuser:
             raise serializers.ValidationError({
-                "error": "You are not authorized to access the admin portal."
+                "error": "You are not authorized to access the Superadmin portal."
             })
 
         refresh = RefreshToken.for_user(user)

@@ -12,19 +12,20 @@ class LoginView(APIView):
 
         serializer = EmailLoginSerializer(
             data=request.data,
-            context={"request": request}
+            context={"request": request},
         )
 
         if serializer.is_valid():
+
             return Response(
                 {
                     "message": "Login successful.",
-                    **serializer.validated_data
+                    **serializer.validated_data,
                 },
-                status=status.HTTP_200_OK
+                status=status.HTTP_200_OK,
             )
 
         return Response(
             serializer.errors,
-            status=status.HTTP_400_BAD_REQUEST
+            status=status.HTTP_401_UNAUTHORIZED,
         )
